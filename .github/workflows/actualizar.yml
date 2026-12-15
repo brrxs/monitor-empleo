@@ -1,0 +1,26 @@
+name: actualizar
+on:
+  schedule:
+    - cron: '23 13,16,21 * * *'  # 10:23, 13:23 y 18:23 de Chile en verano; el script solo escribe si cambió algún dato
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  datos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install openpyxl xlrd
+      - env:
+          BCCH_USER: ${{ secrets.BCCH_USER }}
+          BCCH_PASS: ${{ secrets.BCCH_PASS }}
+        run: python actualizar.py
+      - run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add datos
+          git diff --cached --quiet || (git commit -m "Datos $(TZ=America/Santiago date +'%Y-%m-%d %H:%M')" && git push)
