@@ -13,6 +13,14 @@ La primera vez baja cerca de 900 MB del INE. Después reutiliza los archivos y t
 
 La base anterior solo se reemplaza si pasan todas las verificaciones. Para agregar un trimestre nuevo se cambia `ULTIMO` en `construir.py`, una vez que `datos/empleo.json` ya lo incluya. Si el INE corrige un archivo ya bajado, hay que borrarlo de `local/` para que se descargue de nuevo.
 
+## Cómo se revisan los datos
+
+```
+python perfilamiento/inspeccion.py
+```
+
+Escribe `perfilamiento/local/inspeccion.html`, una página que se abre en el navegador y muestra, para cada grupo, los riesgos para el modelo, los datos faltantes, el sesgo que producen, la distribución en el tiempo, las asociaciones entre indicadores y el tamaño de la muestra. Solo contiene cifras agregadas. Hay que volver a generarla cada vez que se rearma la base.
+
 ## Tablas
 
 | Tabla | Cada fila es | Fuente |
@@ -34,13 +42,18 @@ La vista `analisis` une `personas` con `comunas`. Los trimestres se nombran por 
 
 ## Variables relevantes (indicadores de las clases)
 
-| Variable | Categorías |
-|---|---|
-| `vinculo_busqueda` | busca con 1 o 2 gestiones, busca con 3 o más, no busca por cuidado o familia, estudio, salud, desaliento, espera, jubilación o renta, u otra razón |
-| `tiempo_sin_trabajo` | menos de 6 meses, 6 a 11, 12 a 35, 36 o más, nunca trabajó |
-| `tiempo_calendario` (alternativa a la anterior) | mismo año, año anterior, 2 a 3 años, 4 o más, nunca trabajó |
-| `motivo_salida` | fin de contrato, despido, cierre o fin de la cuenta propia, renuncia por estudio, cuidado o salud, otra renuncia, jubilación. Vacío si nunca trabajó |
-| `estudia` | sí, no |
+Cada grupo tendrá su propio modelo, porque el INE pregunta a los desocupados cómo buscan y al resto por qué no lo hace.
+
+| Variable | Desocupados | Fuerza potencial | Categorías |
+|---|---|---|---|
+| `tiempo_sin_trabajo` | sí | sí | menos de 12 meses, 12 a 35, 36 o más, nunca trabajó |
+| `motivo_salida` | sí | sí | fin de contrato, despido, cierre o fin de la cuenta propia, renuncia por estudio, cuidado o salud, otra renuncia, jubilación. Vacío si nunca trabajó |
+| `razon_no_busca` | | sí | cuidado o familia, estudio, salud, desaliento, espera de la temporada, espera de una respuesta o inicio próximo, jubilación o renta, otra razón, busca pero no está disponible |
+| `estudia` | sí | | sí, no |
+| `jornada_buscada` | sí | | completa, parcial, cualquiera |
+| `canal_curriculum`, `canal_empleadores`, `canal_contactos`, `canal_avisos` | sí | | sí, no: envió currículum, consultó a empleadores, pidió ayuda a conocidos, revisó o contestó anuncios |
+
+Los cortes de `tiempo_sin_trabajo` son propios, no del INE. `meses_min` y `meses_max` conservan el rango posible de meses para probar otros.
 
 ## Potenciales controles
 
@@ -55,7 +68,9 @@ La vista `analisis` une `personas` con `comunas`. Los trimestres se nombran por 
 
 ## Limitaciones
 
-- **Mes de salida en 2023.** Los archivos del INE casi siempre registran como "no sabe" el mes en que terminó el último trabajo cuando fue en 2023. Por eso `tiempo_sin_trabajo` no es comparable entre `2023-07` y `2024-10`.
+- **Mes de salida en 2023.** Para quienes dejaron de trabajar en 2023, los archivos del INE conservan enero y febrero, pero registran casi todos los demás meses como "no sabe" (código 88). Por eso, en ese año "no sabe" se interpreta como marzo a diciembre. Es una inferencia propia, que falta confirmar con el INE. La respalda que enero y febrero tengan en 2023 un peso similar al de 2022 y 2024.
+- **Datos que siguen faltando.** `tiempo_sin_trabajo` queda vacío en 8% a 19% de los casos entre `2024-01` y `2024-10`, y en 5% o menos en el resto. Esa falta no es al azar, y los pesos de la encuesta no la corrigen. Entre quienes tienen dato, el tramo de 12 a 35 meses queda subestimado en casi todos esos trimestres, y los de 36 meses o más y nunca trabajó, sobrestimados. El de menos de 12 meses se desvía en ambos sentidos. No conviene comparar los tramos entre esos trimestres sin una corrección. Las cifras están en los hallazgos 9 a 12 de la [hoja de ruta](HOJA_DE_RUTA.md).
+- **El problema vuelve en 2026.** Quienes salieron en 2023 y siguen sin trabajo pueden llevar de 12 a 35 meses o 36 y más, y sin el mes no se puede saber. Son entre 3% y 4% de cada grupo en `2026-04` y `2026-07`.
 - **Personas repetidas.** La ENE vuelve a entrevistar los mismos hogares. Los errores estándar deben considerarlo.
 - **Estimaciones por comuna.** La mediana es de 15 casos por comuna y trimestre, por lo que no se deben publicar perfiles comunales.
 - **Datos comunales de un solo año.** Sirven para comparar lugares, no para explicar cambios en el tiempo.
