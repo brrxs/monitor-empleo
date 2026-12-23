@@ -1,0 +1,254 @@
+# Perfilamiento: arma perfilamiento/local/perfilamiento.sqlite con los microdatos de la ENE (INE),
+# las series del monitor (datos/empleo.json) y el perfil comunal de chile-hub.
+# Solo reemplaza la base anterior si pasan todas las verificaciones.
+import csv, datetime as dt, hashlib, json, math, os, sqlite3, sys
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+
+DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(DIR))
+from actualizar import OUT as EMPLEO, get
+
+LOCAL = os.path.join(DIR, 'local')
+BD = os.path.join(LOCAL, 'perfilamiento.sqlite')
+INE = 'https://www.ine.gob.cl/docs/default-source/ocupacion-y-desocupacion/bbdd/{}/csv/{}'
+HUB = 'https://raw.githubusercontent.com/cortega26/chile-hub/96e3cacf939a46d1574a1bc01f63495a978d6822/data/normalized/perfil_territorial_comunal.json'
+HUB_ARCHIVO = 'perfil_territorial_comunal.json'
+# El INE nombra cada trimestre por su mes central; empleo.json, por el primero. Aquí se usa el primero.
+MESES = {'02-efm': '01', '05-amj': '04', '08-jas': '07', '11-ond': '10'}
+ULTIMO = '2026-07'
+TRIMESTRES = {t: f'ene-{a}-{m}.csv' for a in range(2021, int(ULTIMO[:4]) + 1) for m, p in MESES.items() if (t := f'{a}-{p}') <= ULTIMO}
+SEXO = {'1': 'M', '2': 'F'}  # en empleo.json: M hombres, F mujeres, AS ambos
+
+def codigos(grupos):
+    return {str(c): cat for cat, cs in grupos.items() for c in cs}
+
+NSNR = (88, 99)
+# Recodificaciones: columna nueva -> (variable INE, {código: categoría}). Un código que no esté aquí detiene el proceso.
+NO_BUSCA = codigos({'no_busca_cuidado_familia': (3, 11, 12, 14), 'no_busca_estudio': (4,), 'no_busca_salud': (8, 10),
+                    'no_busca_desaliento': (15, 16, 17, 18, 20), 'no_busca_espera': (1, 2, 9, 13),
+                    'no_busca_jubilacion_renta': (5, 6, 7), 'no_busca_otra': (19, 21, 22), None: NSNR})
+SALIDA = codigos({'despido': (1,), 'renuncia': (2,), 'fin_contrato': (3,), 'jubilacion': (4,), 'cierre_o_fin_cuenta_propia': (5, 6, 7, 8, 9), None: NSNR})
+RENUNCIA = codigos({'renuncia_estudio_cuidado_salud': (1, 2, 3, 7), 'renuncia_otra': (4, 5, 6, 8, 9, 10), None: NSNR})
+SI_NO = codigos({'si': (1,), 'no': (2,), None: NSNR})
+SIMPLES = {
+    'estudia': ('estudia_actual', SI_NO),
+    'sexo': ('sexo', codigos({'hombre': (1,), 'mujer': (2,)})),
+    'educacion': ('nivel', codigos({'basica_o_menos': (0, 1, 2, 3, 13), 'media': (4, 5, 6), 'tecnica_o_ip': (7, 8),
+                                    'universitaria': (9, 10, 11, 12, 14), None: NSNR})),
+    'pueblo_originario': ('orig1', SI_NO),
+    'parentesco': ('parentesco', codigos({'proveedor_principal': (1,), 'pareja': (2, 3), 'hijo': (4,), 'otro': (5, 6, 7, 8, 9, 10, 11), None: NSNR})),
+    'estado_civil': ('est_conyugal', codigos({'en_pareja': (1, 2), 'soltero': (3,), 'separado_divorciado_viudo': (4, 5, 6), None: NSNR})),
+    'zona': ('tipo', codigos({'ciudad': (1,), 'resto_urbano': (2,), 'rural': (3,)})),
+    'jornada_buscada': ('e7', codigos({'completa': (1,), 'parcial': (2,), 'cualquiera': (3,), None: NSNR})),
+    'disponible': ('e11', SI_NO),
+}
+ORIGINALES = ('cae_especifico', 'e2', 'e3_total', 'e9', 'e13', 'e21_mes', 'e21_ano', 'e22', 'e23', 'e24', 'nivel', 'nacionalidad')
+INDICADORES = ('vinculo_busqueda', 'tiempo_sin_trabajo', 'tiempo_calendario', 'motivo_salida', 'estudia')
+MAX_SIN_DATO = 6  # % por trimestre sobre el que se avisa
+
+def recod(mapa, codigo, var):
+    if codigo == '': return None
+    if codigo not in mapa: raise ValueError(f'código sin definir: {var}={codigo!r}')
+    return mapa[codigo]
+
+def numero(s): return float(s.replace(',', '.'))
+
+def vinculo(x):
+    # e9 se pregunta exactamente a quienes no buscaron de forma activa en las últimas cuatro semanas
+    if x['e9']: return recod(NO_BUSCA, x['e9'], 'e9')
+    if not x['e3_total'].isdigit() or not 1 <= int(x['e3_total']) <= 11: raise ValueError(f"búsqueda sin gestiones: e3_total={x['e3_total']!r}")
+    return 'busca_1_2_gestiones' if int(x['e3_total']) <= 2 else 'busca_3_o_mas_gestiones'
+
+def meses_sin_trabajo(x):
+    # Rango posible de meses desde el último trabajo; si no se sabe el mes, se consideran los doce
+    if x['e13'] != '1' or not x['e21_ano'].isdigit() or int(x['e21_ano']) >= 8888: return None, None
+    d = (int(x['ano_encuesta']) - int(x['e21_ano'])) * 12 + int(x['mes_encuesta'])
+    m = int(x['e21_mes'] or 99)
+    lo, hi = (d - m, d - m) if 1 <= m <= 12 else (max(d - 12, 0), d - 1)
+    return (lo, hi) if hi >= 0 and lo >= 0 else (None, None)
+
+def tramo_meses(m):
+    return None if m is None else 'menos_6_meses' if m < 6 else '6_a_11_meses' if m < 12 else '12_a_35_meses' if m < 36 else '36_meses_o_mas'
+
+def tiempo(x, lo, hi):
+    if recod(SI_NO, x['e13'], 'e13') == 'no': return 'nunca_trabajo'
+    return tramo_meses(lo) if tramo_meses(lo) == tramo_meses(hi) else None  # sin mes: solo si todo el rango cae en un tramo
+
+def tiempo_calendario(x):
+    # Alternativa solo con el año: a quienes dejaron de trabajar en 2023 el INE casi siempre les registra el mes como 'no sabe'
+    if x['e13'] == '2': return 'nunca_trabajo'
+    if x['e13'] != '1' or not x['e21_ano'].isdigit() or int(x['e21_ano']) >= 8888: return None
+    d = int(x['ano_encuesta']) - int(x['e21_ano'])
+    return None if d < 0 else 'mismo_anio' if d == 0 else 'anio_anterior' if d == 1 else '2_a_3_anios' if d < 4 else '4_anios_o_mas'
+
+def salida(x):
+    if x['e13'] == '2': return None
+    m = recod(SALIDA, x['e22'], 'e22')
+    return recod(RENUNCIA, x['e24'], 'e24') if m == 'renuncia' else m
+
+def edad_tramo(e):
+    return '15_24' if e < 25 else '25_34' if e < 35 else '35_44' if e < 45 else '45_54' if e < 55 else '55_64' if e < 65 else '65_mas'
+
+def sumar(tot, x, w):
+    k = 'des' if x['cae_especifico'] in ('8', '9') else 'ocu' if x['activ'] == '1' else None
+    if k:
+        for s in (SEXO[x['sexo']], 'AS'):
+            for a in (x['region'].zfill(2), '_T'): tot[k, a, s] += w
+
+def leer(args):
+    # Un trimestre: devuelve la población objetivo recodificada y los totales ponderados para contrastar con el INE
+    trim, archivo = args
+    objetivo, tot, hog = [], defaultdict(float), defaultdict(Counter)
+    with open(os.path.join(LOCAL, archivo), encoding='latin-1', newline='') as f:
+        r = csv.DictReader(f, delimiter=';')
+        r.fieldnames = [c.lower().strip('ï»¿"') for c in r.fieldnames]
+        for x in r:
+            w, h, edad = numero(x['fact_cal']), hog[x['id_identificacion'], x['hogar']], int(x['edad'])
+            h.update(personas=1, menores_6=int(edad < 6), menores_15=int(edad < 15), ocupados=int(x['activ'] == '1'))
+            sumar(tot, x, w)
+            if x['cae_especifico'] in ('8', '9') or x['ftp'] == '1': objetivo.append((x, w, edad))
+    filas = []
+    for x, w, edad in objetivo:
+        h, (lo, hi) = hog[x['id_identificacion'], x['hogar']], meses_sin_trabajo(x)
+        filas.append({
+            'trimestre': trim, 'id_persona': x['idrph'], 'id_hogar': x['id_identificacion'] + '-' + x['hogar'],
+            'region': x['region'].zfill(2), 'codigo_comuna': x['r_p_c'].zfill(5), 'estrato': x['estrato'], 'conglomerado': x['conglomerado'],
+            'fact_cal': w, 'grupo': 'potencial' if x['ftp'] == '1' else 'desocupado',
+            'vinculo_busqueda': vinculo(x), 'tiempo_sin_trabajo': tiempo(x, lo, hi), 'motivo_salida': salida(x),
+            'tiempo_calendario': tiempo_calendario(x),
+            'meses_min': lo, 'meses_max': hi, 'edad': edad, 'edad_tramo': edad_tramo(edad),
+            'nacionalidad_chilena': None if x['nacionalidad'] in ('', '888', '898', '999') else 'si' if x['nacionalidad'] == '152' else 'no',
+            'hogar_personas': h['personas'], 'hogar_menores_6': h['menores_6'], 'hogar_menores_15': h['menores_15'], 'hogar_ocupados': h['ocupados'],
+            **{k: recod(m, x[v], v) for k, (v, m) in SIMPLES.items()},
+            **{'ine_' + v: x[v] or None for v in ORIGINALES}})
+    return trim, filas, dict(tot)
+
+def bajar(archivo, url):
+    ruta = os.path.join(LOCAL, archivo)
+    if not os.path.exists(ruta):
+        b = get(url)
+        with open(ruta + '.tmp', 'wb') as f: f.write(b)
+        os.replace(ruta + '.tmp', ruta)
+    with open(ruta, 'rb') as f: h = hashlib.file_digest(f, 'sha256').hexdigest()
+    return archivo, url, dt.date.fromtimestamp(os.path.getmtime(ruta)).isoformat(), h
+
+def comunas():
+    with open(os.path.join(LOCAL, HUB_ARCHIVO), encoding='utf-8') as f: d = json.load(f)
+    div = lambda a, b: a / b if a is not None and b else None
+    return [{
+        'codigo_comuna': c['codigo_comuna'], 'nombre_comuna': c['nombre_comuna'], 'codigo_region': c['codigo_region'],
+        'pobreza_ingresos_2022': c['tasa_pobreza_ingresos_ultimo_anio'], 'pobreza_multidimensional_2022': c['tasa_pobreza_multidimensional_ultimo_anio'],
+        'poblacion_2024': c['poblacion_censada'], 'log_poblacion_2024': math.log(c['poblacion_censada']) if c['poblacion_censada'] else None,
+        'prop_15_29_2024': div(c['poblacion_15_29'], c['poblacion_censada']), 'prop_65_mas_2024': div(c['poblacion_65_mas'], c['poblacion_censada']),
+        'personas_por_hogar_2024': c['promedio_personas_por_hogar'], 'asistencia_escolar_2024': c['asistencia_promedio'], 'retiro_escolar_2024': c['tasa_retiro'],
+        'prop_ingresos_propios_2024': div(c['ingresos_propios_permanentes'], c['ingresos_totales']),
+    } for c in d]
+
+def series():
+    with open(EMPLEO, encoding='utf-8') as f: d = json.load(f)
+    e, s = d['ene'], d['esi']
+    reg = [{'region': a, 'sexo': x, 'trimestre': p, 'tasa_desocupacion': e['td'][a][x][i], 'ocupados': e['ocu'][a][x][i],
+            'desocupados': e['des'][a][x][i], 'tasa_informalidad': e['toi'][a][x][i]} for a in e['td'] for x in e['td'][a] for i, p in enumerate(e['per'])]
+    ing = [{'region': a, 'sexo': x, 'anio': p, 'ingreso_mediano_real': v[i]} for a in s['ym'] for x, v in s['ym'][a].items() for i, p in enumerate(s['anos'])]
+    sol, cot = (dict(zip(d[k]['meses'], d[k]['n'])) for k in ('sol', 'cot'))
+    return reg, ing, [{'mes': m, 'solicitudes': sol.get(m), 'cotizantes': cot.get(m)} for m in sorted({*sol, *cot})]
+
+def diccionario():
+    def txt(m):
+        g = defaultdict(list)
+        for c, cat in m.items(): g[cat or 'sin dato'].append(c)
+        return '; '.join(f"{cat} = {', '.join(cs)}" for cat, cs in g.items())
+    rol = {'estudia': 'indicador', 'zona': 'descriptor', 'jornada_buscada': 'descriptor', 'disponible': 'descriptor'}
+    v = [
+        ('personas', 'vinculo_busqueda', 'indicador', 'e9, e3_total', txt(NO_BUSCA), 'Sin e9 (buscó activamente): 1-2 gestiones o 3 y más, según e3_total'),
+        ('personas', 'tiempo_sin_trabajo', 'indicador', 'e13, e21_mes, e21_ano', 'menos de 6 meses; 6 a 11; 12 a 35; 36 y más; nunca trabajó', 'Si no se sabe el mes, solo se clasifica cuando los doce meses posibles caen en un mismo tramo. No comparable de 2023-07 a 2024-10: falta el mes de quienes dejaron de trabajar en 2023'),
+        ('personas', 'tiempo_calendario', 'indicador alternativo', 'e13, e21_ano', 'mismo año de la entrevista; año anterior; 2 a 3 años; 4 y más; nunca trabajó', 'Completo en todos los trimestres, pero su significado depende del mes de la entrevista'),
+        ('personas', 'motivo_salida', 'indicador', 'e22, e24', f'e22: {txt(SALIDA)}. Si e22 = 2, e24: {txt(RENUNCIA)}', 'Vacío si nunca trabajó'),
+        ('personas', 'meses_min, meses_max', 'descriptor', 'e21_mes, e21_ano', '', 'Rango posible de meses desde el último trabajo; iguales si se conoce el mes'),
+        ('personas', 'edad, edad_tramo', 'control personal', 'edad', '', ''),
+        ('personas', 'nacionalidad_chilena', 'control personal', 'nacionalidad', 'si = 152; no = otro país', ''),
+        ('personas', 'hogar_personas, hogar_menores_6, hogar_menores_15, hogar_ocupados', 'control hogar', 'edad, activ', '', 'Calculadas con todas las personas del hogar'),
+        ('personas', 'fact_cal, estrato, conglomerado', 'diseño muestral', 'fact_cal, estrato, conglomerado', '', 'El código de conglomerado cambia de formato después de 2021-01'),
+        ('personas', 'id_persona, id_hogar', 'identificador', 'idrph, id_identificacion, hogar', '', 'id_persona se repite cuando la persona es reentrevistada en otro trimestre'),
+        ('personas', 'grupo', 'población', 'cae_especifico, ftp', 'desocupado = cae_especifico 8-9; potencial = ftp 1', ''),
+    ]
+    v += [('personas', k, rol.get(k, 'control hogar' if k in ('parentesco', 'estado_civil') else 'control personal'), o, txt(m), '') for k, (o, m) in SIMPLES.items()]
+    v += [('comunas', k, r, 'chile-hub', '', n) for k, r, n in (
+        ('pobreza_ingresos_2022, pobreza_multidimensional_2022', 'control comunal y tipología', 'Porcentaje; estimación SAE del MDS'),
+        ('poblacion_2024, log_poblacion_2024', 'control comunal y tipología', 'Censo 2024'),
+        ('prop_ingresos_propios_2024', 'control comunal y tipología', 'Ingresos propios permanentes / ingresos totales; SINIM, términos de uso en revisión'),
+        ('prop_15_29_2024, prop_65_mas_2024, personas_por_hogar_2024', 'tipología comunal', 'Censo 2024'),
+        ('asistencia_escolar_2024, retiro_escolar_2024', 'tipología comunal', 'Porcentaje; Mineduc'))]
+    return [dict(zip(('tabla', 'variable', 'rol', 'origen', 'codigos', 'nota'), x)) for x in v]
+
+def tabla(db, nombre, filas, clave):
+    tipo = {str: 'TEXT', int: 'INTEGER', float: 'REAL'}
+    cols = {k: next((tipo[type(f[k])] for f in filas if f[k] is not None), 'TEXT') for k in filas[0]}
+    db.execute(f"CREATE TABLE {nombre} ({', '.join(f'{k} {t}' for k, t in cols.items())}, PRIMARY KEY ({clave}))")
+    db.executemany(f"INSERT INTO {nombre} VALUES ({', '.join(':' + k for k in cols)})", filas)
+
+def verificar(db, totales):
+    fallas, dif, comparados = [], 0, 0
+    col = {'des': 'desocupados', 'ocu': 'ocupados'}
+    for t, tot in totales.items():
+        for (k, a, s), v in tot.items():
+            r = db.execute(f'SELECT {col[k]} FROM ene_regional WHERE region=? AND sexo=? AND trimestre=?', (a, s, t)).fetchone()
+            if not r or r[0] is None: fallas.append(f'{t} {a} {s}: sin cifra oficial de {col[k]}'); continue
+            d = abs(v - r[0]); dif, comparados = max(dif, d), comparados + 1
+            if d > 2: fallas.append(f'{t} {a} {s}: {col[k]} {v:.0f}, oficial {r[0]}')
+    uno = lambda q: db.execute(q).fetchone()[0]
+    for texto, n, ok in (
+        ('trimestres', uno('SELECT COUNT(DISTINCT trimestre) FROM personas'), len(TRIMESTRES)),
+        ('cifras comparadas', comparados, len(TRIMESTRES) * 2 * 17 * 3),
+        ('comunas', uno('SELECT COUNT(*) FROM comunas'), 346),
+        ('personas sin comuna', uno('SELECT COUNT(*) FROM personas LEFT JOIN comunas USING (codigo_comuna) WHERE nombre_comuna IS NULL'), 0),
+        ('pesos no positivos', uno('SELECT COUNT(*) FROM personas WHERE NOT fact_cal > 0'), 0),
+        ('filas perdidas en la vista', uno('SELECT (SELECT COUNT(*) FROM personas) - (SELECT COUNT(*) FROM analisis)'), 0)):
+        if n != ok: fallas.append(f'{texto}: {n}, se esperaba {ok}')
+    print(f'Contraste con el INE: {comparados} cifras, diferencia máxima {dif:.2f} personas')
+    return fallas
+
+def resumen(db):
+    print('\nCasos y % sin dato por trimestre (motivo_salida: entre quienes han trabajado)')
+    print('trimestre  desocup  potenc', *INDICADORES)
+    falta = [f"100.0 * SUM({i} IS NULL{' AND ine_e13 = 1' if i == 'motivo_salida' else ''}) / {'SUM(ine_e13 = 1)' if i == 'motivo_salida' else 'COUNT(*)'}" for i in INDICADORES]
+    for r in db.execute(f"SELECT trimestre, SUM(grupo='desocupado'), SUM(grupo='potencial'), {', '.join(falta)} FROM personas GROUP BY 1"):
+        print(f'{r[0]}   {r[1]:7} {r[2]:7}', *(f'{v:{len(i)}.1f}' for v, i in zip(r[3:], INDICADORES)),
+              *(f'<- {i}: muchos sin dato, no usar directamente' for v, i in zip(r[3:], INDICADORES) if v > MAX_SIN_DATO))
+    for i in INDICADORES:
+        print(f'\n{i}: % ponderado (total | mínimo y máximo trimestral)')
+        q = f'SELECT trimestre, {i}, SUM(fact_cal) FROM personas WHERE {i} IS NOT NULL GROUP BY 1, 2'
+        por, tot = defaultdict(dict), Counter()
+        for t, c, w in db.execute(q): por[t][c] = w; tot[c] += w
+        for c, w in tot.most_common():
+            p = [100 * d.get(c, 0) / sum(d.values()) for d in por.values()]
+            print(f'  {c:32}{100 * w / sum(tot.values()):6.1f} | {min(p):5.1f} {max(p):5.1f}')
+
+def main():
+    os.makedirs(LOCAL, exist_ok=True)
+    fuentes = [(a, INE.format(t[:4], a)) for t, a in TRIMESTRES.items()] + [(HUB_ARCHIVO, HUB)]
+    with ThreadPoolExecutor(4) as p: bajados = list(p.map(lambda x: bajar(*x), fuentes))
+    with ProcessPoolExecutor(4) as p: leidos = list(p.map(leer, TRIMESTRES.items()))
+    reg, ing, seg = series()
+    if os.path.exists(BD + '.tmp'): os.remove(BD + '.tmp')
+    db = sqlite3.connect(BD + '.tmp')
+    tabla(db, 'personas', [f for _, fs, _ in leidos for f in fs], 'trimestre, id_persona')
+    tabla(db, 'ene_regional', reg, 'region, sexo, trimestre')
+    tabla(db, 'ingresos_regional', ing, 'region, sexo, anio')
+    tabla(db, 'seguro_cesantia', seg, 'mes')
+    tabla(db, 'comunas', comunas(), 'codigo_comuna')
+    tabla(db, 'variables', diccionario(), 'tabla, variable')
+    tabla(db, 'fuentes', [dict(zip(('archivo', 'url', 'descargado', 'sha256'), b)) for b in bajados], 'archivo')
+    db.execute('CREATE VIEW analisis AS SELECT * FROM personas JOIN comunas USING (codigo_comuna)')
+    db.commit()
+    fallas = verificar(db, {t: tot for t, _, tot in leidos})
+    if not fallas: resumen(db)
+    filas = {t: db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ('personas', 'ene_regional', 'ingresos_regional', 'seguro_cesantia', 'comunas', 'variables', 'fuentes')}
+    db.close()
+    if fallas: sys.exit(f'{len(fallas)} verificaciones fallidas; se mantiene la base anterior:\n' + '\n'.join(fallas[:20]))
+    os.replace(BD + '.tmp', BD)
+    print('\nFilas:', filas)
+
+if __name__ == '__main__':
+    main()
