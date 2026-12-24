@@ -106,11 +106,11 @@ def seleccion(pool, U, inv, w, cong, ind=IND, hasta=MAX_CLASES):
 COVARIABLES = {'sexo': ['hombre', 'mujer'], 'edad_tramo': ['25_34', '15_24', '35_44', '45_54', '55_64', '65_mas'], 'educacion': ['media', 'basica_o_menos', 'tecnica_o_ip', 'universitaria'],
                'nacionalidad_chilena': ['si', 'no'], 'pueblo_originario': ['no', 'si'], 'parentesco': ['proveedor_principal', 'pareja', 'hijo', 'otro'],
                'estado_civil': ['soltero', 'en_pareja', 'separado_divorciado_viudo'], 'menores_6': ['no', 'si'], 'ocupados_en_hogar': ['ninguno', 'uno', 'dos_o_mas'],
-               'zona': ['ciudad', 'rural'], 'tipo_comuna': TIPOS[1:], 'trimestre': None}  # la primera categoría es la de referencia
+               'zona': ['ciudad', 'rural'], 'tipo_comuna': ['intermedias', *(t for t in TIPOS if t != 'intermedias')], 'trimestre': None}  # la primera categoría es la de referencia
 PERSONALES = ['sexo', 'edad_tramo', 'educacion', 'nacionalidad_chilena', 'pueblo_originario', 'parentesco', 'estado_civil', 'zona', 'hogar_menores_6', 'hogar_ocupados']
 
 def completar(filas):
-    # Agrega las covariables del hogar y de la comuna. Las comunas muy pequeñas tienen muy pocos casos y quedan sin tipo
+    # Agrega las covariables del hogar y de la comuna. Las comunas de menos de 2.000 habitantes quedan sin tipo
     with open(TIPOLOGIA, encoding='utf-8') as a: tipo = {r['codigo_comuna']: r['tipo'] for r in csv.DictReader(a)}
     COVARIABLES['trimestre'] = sorted({x['trimestre'] for x in filas})
     for x in filas:
@@ -221,7 +221,7 @@ def comparar(par, X, w, var):
     dif = np.abs(p / p.sum(2, keepdims=True) - q[o]).reshape(len(o), -1)
     return {'acuerdo': 100 * w[m] @ (a.argmax(1) == b.argmax(1)) / w[m].sum(), 'dif': 100 * dif.max(1), 'tam': 100 * otro['weights'][o], 'esperado': 100 * w[m] @ a / w[m].sum(), 'rep': rep}
 
-def nom(c): return NOMBRES.get(c, c.replace('_', ' ')) if not c[:2] == '20' else c
+def nom(c): return NOMBRES.get(c) or TIPOS.get(c, c.replace('_', ' ')) if not c[:2] == '20' else c
 def pm(x, e, d=0): return f'{f(100 * x, d)} ± {f(100 * e, d)}'
 
 def tabla_perfil(ind, base, err):

@@ -1,6 +1,6 @@
 # Perfilamiento de personas sin trabajo
 
-Esta carpeta arma la base de datos sobre las personas sin trabajo en Chile entre 2021 y 2026, estima sus perfiles desde 2025 y agrupa las comunas por sus condiciones de vida. Las decisiones, los resultados y los próximos pasos están en [HOJA_DE_RUTA.md](HOJA_DE_RUTA.md).
+Esta carpeta arma la base de datos sobre las personas sin trabajo en Chile entre 2021 y 2026, estima sus perfiles desde 2025 compara el empleo de cada comuna con lo esperable según sus condiciones y ordena las variables que más se asocian con la desocupación. Las decisiones, los resultados y los próximos pasos están en [HOJA_DE_RUTA.md](HOJA_DE_RUTA.md).
 
 ## Cómo se usa
 
@@ -32,15 +32,32 @@ python perfilamiento/resultados.py
 
 Se corren en ese orden, porque cada uno usa lo que deja el anterior. `tipologia.py` y `resultados.py` tardan menos de un minuto y `modelos.py`, unos 11, con 12 procesos en paralelo. Los resultados quedan en `perfilamiento/local/`:
 
-- `tipologia.md` y `tipologia.csv`: tipos de comuna, su empleo y el tipo de cada una.
+- `comunas.html`: todos los resultados comunales. Muestra cuánta desocupación, cuántas ocupaciones elementales y cuánta informalidad tiene cada comuna frente a lo esperable, en mapa, gráfico y tabla, junto con sus comunas parecidas, los tipos de comuna y las pruebas de solidez.
+- `tipologia.md` y `tipologia.csv`: las cifras principales de esa página y el tipo de cada comuna.
 - `modelos.md`: clases de los desocupados y perfiles de la fuerza de trabajo potencial, con márgenes de error, pruebas de robustez y características asociadas.
 
-- `personas.html` y `comunas.html`: dos páginas para comparar las soluciones alternativas de cada modelo, con su ajuste, su estabilidad y el contenido de sus grupos. Se abren en el navegador, sin conexión.
+- `personas.html`: compara las soluciones alternativas del modelo de personas, con su ajuste, su estabilidad y el contenido de sus clases. Las dos páginas se abren en el navegador, sin conexión.
 - `modelos.json` y `tipologia.json`: los datos de esas páginas, solo con cifras agregadas.
 
 `resultados.py` no estima nada, así que basta con volver a correrlo si solo cambia la presentación. La primera vez baja cerca de 10 MB con los límites comunales de [chilemapas](https://github.com/pachadotdev/chilemapas) (licencia Apache 2.0). Son referenciales, sin validez legal.
 
-Las semillas son fijas, por lo que los resultados se repiten.
+Las semillas son fijas, por lo que los resultados se repiten. Los nombres de los tipos de comuna se eligieron a mano. Si los datos cambian y una comuna de referencia sale de su tipo, `tipologia.py` se detiene para que se revisen.
+
+## Qué variables pesan más en la desocupación
+
+```
+python perfilamiento/importancia.py
+```
+
+Este comando hace todo lo necesario para dejar lista `local/comunas.html` y muestra su avance en la consola. Rehace la base solo si no existe o le falta la tabla de distritos, y corre `tipologia.py` solo si sus resultados son más antiguos que la base. Con ambas al día tarda unos 10 segundos. No corre `modelos.py`, por lo que `personas.html` queda igual.
+
+Evalúa 75 variables con el censo 2024, primero por comuna y después por distrito censal. Además de la página, escribe en `perfilamiento/local/`:
+
+- `importancia.md`: el informe, con las tablas de ambas vueltas, los límites y las variables que no se evaluaron.
+- `importancia.csv`: todas las cifras, una fila por variable.
+- `importancia.json`: los datos de la página.
+
+Si se agrega una columna a las tablas comunales y nadie la evalúa ni explica por qué queda fuera, el proceso se detiene.
 
 ## Tablas
 
@@ -52,7 +69,9 @@ Las semillas son fijas, por lo que los resultados se repiten.
 | `seguro_cesantia` | un mes, total país | `datos/empleo.json` |
 | `comunas` | una comuna (346) | [chile-hub](https://github.com/cortega26/chile-hub), versión fija |
 | `ene_comunal` | una comuna en un trimestre, con todas las personas de 15 años o más | Microdatos ENE, INE |
-| `censo_comunal` | una comuna (346), con empleo, ocupación y rama de sus residentes | Censo 2024, INE |
+| `ene_conglomerado` | un conglomerado de la muestra en un trimestre, con ocupados e informales | Microdatos ENE, INE |
+| `censo_comunal` | una comuna (346), con empleo, ocupación, rama, educación, edad, hogares y vivienda de sus residentes | Censo 2024, INE |
+| `censo_distrital` | un distrito censal, con las mismas columnas. Una fila sin distrito por comuna reúne a quienes el INE no asigna a ninguno (1,4% de la población) | Censo 2024, INE |
 | `sii_comunal` | una comuna y un rubro en 2025, con empresas, asalariados y renta | Estadísticas de empresas, SII |
 | `variables` | una variable, con su rol, origen y códigos | `construir.py` |
 | `fuentes` | un archivo, con su dirección, fecha y huella SHA-256 | `construir.py` |
@@ -98,6 +117,9 @@ Los cortes de `tiempo_sin_trabajo` son propios, no del INE. `meses_min` y `meses
 - **Personas repetidas.** La ENE vuelve a entrevistar los mismos hogares. Los errores estándar deben considerarlo.
 - **Estimaciones por comuna.** La mediana es de 15 casos por comuna y trimestre, por lo que no se deben publicar perfiles comunales.
 - **Empleo comunal según la ENE.** `ene_comunal` sirve para sumar comunas de un mismo tipo, no para publicar la tasa de una comuna. Catorce comunas no tienen entrevistas desde 2025.
+- **Brechas comunales.** Son asociaciones, no efectos. Las de informalidad son cautas, porque la ENE tiene pocos casos por comuna, y varias dejan de destacarse al cambiar el modelo.
+- **Importancia de las variables.** Son asociaciones entre lugares, no efectos, y no indican qué personas tienen mayor riesgo. Comparar distritos de una misma comuna elimina lo que la comuna comparte, pero no el hecho de que cada persona vive donde puede pagar. Las cuatro comparaciones usan el mismo censo, de modo que no se confirman entre sí de forma independiente.
+- **Inmigrantes y pueblos originarios en el censo.** El INE oculta estas cifras en cerca de una de cada cuatro manzanas. Los totales comunales están subestimados, y las columnas `ocultas_*` indican cuántas manzanas faltan.
 - **Ubicación en el SII.** Cuenta a los trabajadores en el domicilio o casa matriz de la empresa. Las comunas con muchas casas matrices quedan infladas.
 - **Celdas ocultas en el censo.** El INE oculta algunas cifras pequeñas por manzana. No se suman, y `celdas_ocultas` indica cuántas son en cada comuna.
 - **Datos comunales de un solo año.** Sirven para comparar lugares, no para explicar cambios en el tiempo.

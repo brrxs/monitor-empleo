@@ -1,6 +1,6 @@
 # Hoja de ruta del perfilamiento
 
-El propósito de este documento es registrar qué se ha hecho, por qué se hizo así y qué falta. Última actualización: 23 de diciembre de 2026.
+El propósito de este documento es registrar qué se ha hecho, por qué se hizo así y qué falta. Última actualización: 24 de diciembre de 2026.
 
 ## Objetivo
 
@@ -18,7 +18,12 @@ El monitor muestra cuánto desempleo hay, pero no quiénes están detrás. Se bu
 | Modelos | Clases latentes solo para los desocupados. En la fuerza potencial, los perfiles son las razones para no buscar | El INE les hace preguntas distintas. En la fuerza potencial, tres indicadores alcanzan para poco y la razón ya separa a los grupos |
 | Tiempo sin trabajo | Menos de 12 meses, 12 a 35, 36 o más, nunca trabajó | Doce meses es el umbral habitual del desempleo de larga duración |
 | Demografía | Se usa después de definir las clases | Así las clases no se limitan a repetir edad o sexo |
-| Tipos de comuna | Se definen por pobreza, envejecimiento, tamaño y recursos municipales. El empleo solo los describe | Así se puede preguntar si el empleo difiere entre tipos |
+| Modelo comunal | Compara la desocupación, las ocupaciones elementales y la informalidad de cada comuna con lo esperable según 22 condiciones de sus residentes y su región | Interesa explicar diferencias, y las comunas forman un gradiente más que grupos |
+| Variables excluidas | La pobreza, la discapacidad y los recursos municipales no se usan para calcular lo esperable | Pueden ser en parte consecuencia del desempleo, y agregar la pobreza no cambia las brechas de desocupación |
+| Tipos de comuna | Seis tipos, formados con las mismas 22 condiciones. Son una etiqueta para leer el mapa | Una de cada cuatro comunas queda entre dos tipos |
+| Importancia de las variables | Cada variable se prueba por separado y solo se descuentan siete condiciones de fondo: escolaridad, dos tramos de edad, inmigrantes, pueblos originarios, ruralidad y población | Descontar todo a la vez ocultaba la escolaridad y cambiaba el signo de otras variables, porque los oficios y las ramas se superponen con ella |
+| Vuelta por distrito | El mismo análisis se repite en los distritos censales y entre distritos de una misma comuna | Con 325 comunas quedan variables sin resolver, y comparar dentro de la comuna elimina lo que esta comparte |
+| Lasso | Se usa como prueba de solidez, no para elegir variables | En datos simulados, cerca de dos tercios de las que elegía eran falsas |
 | Características y clases | Primero las clases y sus predictores. Los caminos (origen, situación del hogar, clase) solo si las clases son claras | La mayoría de las personas se observa una vez, de modo que los caminos no serían causales |
 | Herramientas | Python, con StepMix para las clases | Es gratuito, admite respuestas incompletas y evita sumar R al proceso. Coincide con `poLCA` de R en los mismos datos |
 
@@ -26,14 +31,15 @@ El monitor muestra cuánto desempleo hay, pero no quiénes están detrás. Se bu
 
 - [x] Descargar los 23 archivos trimestrales de la ENE.
 - [x] Definir y recodificar variables relevantes y potenciales controles.
-- [x] Reunir todas las fuentes en una base SQLite local, hoy con diez tablas.
+- [x] Reunir todas las fuentes en una base SQLite local, hoy con doce tablas.
 - [x] Verificar la base y documentarla.
 - [x] Corregir los hallazgos que podían dañar el modelo y acordar la codificación.
 - [x] Crear una página para revisar los datos y los riesgos para los modelos (`inspeccion.py`).
 - [x] Sumar a la base el censo 2024, las empresas del SII y los totales comunales de la ENE.
-- [x] Hacer un primer boceto de la tipología comunal (`tipologia.py`).
+- [x] Hacer un primer boceto de la tipología comunal y reemplazarlo por un modelo de brechas (`tipologia.py`).
 - [x] Estimar las clases de los desocupados y describir los perfiles de la fuerza potencial (`modelos.py`).
-- [x] Crear dos páginas para comparar las soluciones alternativas, una de personas y otra de comunas (`resultados.py`).
+- [x] Crear dos páginas, una para comparar los modelos de personas y otra con todos los resultados comunales (`resultados.py`).
+- [x] Evaluar 75 variables comunales y ordenarlas según su asociación con la desocupación (`importancia.py`).
 
 La base tiene **206.746 registros de 128.731 personas**: 83.064 registros de desocupados y 123.682 de la fuerza de trabajo potencial. Hay entre 6.818 y 10.133 registros por trimestre.
 
@@ -51,6 +57,12 @@ La base tiene **206.746 registros de 128.731 personas**: 83.064 registros de des
 | SII | Todas las comunas se reconocen por nombre. Quedan fuera 19 trabajadores sin comuna, de 9.913.491 |
 | Clases con datos simulados | Recupera tamaños y perfiles conocidos, con error máximo de 5 puntos |
 | Clases frente a `poLCA` | Misma verosimilitud con una, dos y tres clases, sin pesos |
+| Informalidad por trimestre | Coincide con la tasa nacional del INE en los 23 trimestres |
+| Brechas con datos simulados | Los márgenes de 95% contienen la brecha real entre 93% y 97% de las veces. La parte regional se subestima cerca de una quinta parte y las brechas de informalidad, cerca de la mitad |
+| Página de comunas | Cinco comunas coinciden con los archivos originales, y las cifras del informe, con las de la página |
+| Distritos censales | La suma de los distritos es igual al total de cada comuna en todas las cifras |
+| Importancia con desocupación repartida al azar | En 150 repeticiones, ninguna variable resulta consistente |
+| Importancia con efectos simulados | Tres efectos conocidos se reconocen en 98% o más de 150 repeticiones, y un rasgo propio de la comuna se distingue siempre. Los márgenes de 95% contienen el valor real entre 97% y 98% de las veces |
 | Repetición | Con las mismas semillas, los dos informes salen idénticos |
 
 ### Hallazgos que afectan el modelo
@@ -82,17 +94,26 @@ La base tiene **206.746 registros de 128.731 personas**: 83.064 registros de des
 
 ### Resultados de los primeros modelos
 
-Los detalles están en `local/modelos.md` y `local/tipologia.md`, y las alternativas, en `local/personas.html` y `local/comunas.html`. Todo es exploratorio.
+Los detalles están en `local/modelos.md` y `local/personas.html`, y los de comunas, en `local/comunas.html`. Todo es exploratorio.
 
 1. **La trayectoria laboral da tres clases de desocupados.** Sin los canales de búsqueda quedan personas que salieron hace poco de un trabajo (74%), personas con mucho tiempo sin trabajar o que lo dejaron por estudio, cuidado o salud (19%) y estudiantes que buscan sobre todo jornada parcial (7%). Los nombres son provisorios. Los tamaños de las dos primeras tienen un margen de cerca de 5 puntos. Una cuarta clase también es estable: separa a los recién salidos entre quienes buscan solo jornada completa y quienes aceptan otras. Mejora menos el ajuste y deja más dudas, porque solo 42% de las personas tiene una clase con probabilidad de 0,80 o más, frente a 70% con tres.
 2. **Los canales de búsqueda agregan estilos, no trayectorias.** Con los ocho indicadores, el ajuste mejora con claridad hasta seis clases. Cuatro de ellas tienen trayectorias casi iguales y solo difieren en cómo buscan: empleadores y contactos, avisos, solo currículum, o todos los canales. Las otras dos se parecen a las clases 2 y 3 de trayectoria.
 3. **No hay un factor único de intensidad de búsqueda.** Las correlaciones entre canales van de -0,18 a 0,42, por lo que se descartó un factor continuo.
 4. **Las clases resisten los cambios probados, pero no separan con nitidez.** Al estimar solo 2025, solo 2026 o con los tiempos dudosos en cada extremo, entre 88% y 99% de los casos queda en la misma clase. Al excluir a quienes nunca trabajaron tampoco cambia la asignación (95% o más), aunque el perfil de los estudiantes varía hasta 20 puntos en alguna respuesta. La entropía es de 0,70 con tres clases y de 0,62 con seis, así que muchas personas tienen una clase dudosa. Las clases deben usarse como probabilidades, no como etiquetas.
-5. **Sexo, edad y niños pequeños distinguen la clase de larga duración.** A igualdad de las demás características, se espera en ella a 30% de las mujeres y 8% de los hombres, a 62% de quienes tienen 65 años o más, y a 32% de quienes viven con menores de 6 años frente a 17% del resto. Son asociaciones, no efectos.
-6. **El tipo de comuna casi no distingue las clases de trayectoria.** Las diferencias caben en los márgenes de error, salvo que hay algo más de estudiantes en las comunas urbanas con recursos.
+5. **Sexo, edad y niños pequeños distinguen la clase de larga duración.** A igualdad de las demás características, se espera en ella a 30% de las mujeres y 8% de los hombres, a 62% de quienes tienen 65 años o más, y a 33% de quienes viven con menores de 6 años frente a 17% del resto. Son asociaciones, no efectos.
+6. **El tipo de comuna casi no distingue las clases de trayectoria.** Con los seis tipos nuevos, las diferencias siguen dentro de los márgenes de error, salvo que hay algo más de estudiantes en las comunas urbanas de alta escolaridad (9% frente a 5% en las agrícolas y en las pequeñas). Sí cambia la forma de buscar: la clase que busca sobre todo por avisos reúne a cerca de 8% de los desocupados en esas dos y a 29% en las urbanas de comercio y transporte.
 7. **En la fuerza potencial pesa el cuidado.** Es la razón de 24% del grupo: 32% entre las mujeres y 8% entre los hombres, a igualdad de lo demás.
-8. **Las comunas forman un gradiente más que grupos separados.** Se describen cuatro tipos, pero 56 de 344 comunas tienen una probabilidad menor que 0,80 de pertenecer al suyo. Las más pobres y envejecidas tienen menos participación laboral y más fuerza potencial, pero no claramente más desocupación. El tipo explica solo 10% de las diferencias de desocupación en el censo y 39% de las de participación. Un índice continuo con las mismas variables explica 28% y 61%.
-9. **StepMix 3.0 ignora los pesos en su estimación de tres pasos.** No avisa. Por eso ese paso se programó en `modelos.py`; sin pesos, da lo mismo que StepMix.
+8. **Las condiciones de los residentes explican buena parte de las diferencias entre comunas.** El modelo acierta 75% de las diferencias de desocupación, 85% de las de ocupaciones elementales y 72% de las de informalidad, medido en comunas que no usó. Con las cinco variables anteriores y la región, las cifras eran 43%, 55% y 64%. Parte del 85% no es un hallazgo, porque las ocupaciones elementales dependen casi por definición de la escolaridad y la agricultura.
+9. **La antigua zona del carbón destaca en desocupación.** Curanilahue tiene 15,2% y se esperaba 9,2%. Los Álamos tiene 15,0% y se esperaba 9,4%. Coronel también supera lo esperable. En total se destacan 15 de 325 comunas, cerca de las que se esperarían por azar, de modo que la lista sirve para mirar casos y no prueba que tengan un problema propio.
+10. **Las brechas de informalidad son frágiles.** Se destacan cinco de 280 comunas, y solo dos se mantienen al agregar la pobreza. En desocupación se mantienen las 15 y en ocupaciones elementales, las 14. Al dar el mismo peso a todas las comunas, en desocupación quedan 7 de 15.
+11. **La región recoge lo que comparten las vecinas.** Sin ella, las comunas cercanas se parecen en lo que el modelo no explica (índice de Moran de 0,21 en desocupación). Con ella baja a 0,05, en el límite de lo atribuible al azar (p = 0,052).
+12. **Los tipos de comuna son difusos.** Con mejores variables siguen sin aparecer grupos nítidos: 81 de 325 comunas quedan entre dos tipos.
+13. **StepMix 3.0 ignora los pesos en su estimación de tres pasos.** No avisa. Por eso ese paso se programó en `modelos.py`; sin pesos, da lo mismo que StepMix.
+14. **La escolaridad es la condición que más se asocia con la desocupación.** Una desviación estándar más de escolaridad entre comunas se asocia con 1,9 puntos menos de desocupación, y con 1,3 puntos menos entre distritos de una misma comuna. También son consistentes en las cuatro comparaciones la ruralidad y los agricultores calificados, con menos desocupación, y los operadores de máquinas, la minería, los oficios manuales, los hogares con menores de edad y la electricidad y el gas, con más.
+15. **La población y las empresas por habitante solo se pueden comprobar entre comunas.** Las comunas más pobladas tienen más desocupación (1,2 puntos) y las que tienen más empresas por habitante, menos (0,6 puntos).
+16. **La relación con los inmigrantes casi desaparece dentro de las comunas.** Entre comunas hay un punto menos de desocupación por desviación estándar. Entre distritos de una misma comuna la diferencia es de 0,2 y no se distingue de cero. Es probable que refleje otra característica de las comunas donde viven.
+17. **La agricultura y los técnicos cambian de signo según lo que se descuente.** No conviene informarlos por separado.
+18. **La pobreza no agrega evidencia clara.** Descontadas las condiciones de fondo, su relación con la desocupación cae dentro del margen de error al comparar comunas de una misma región.
 
 ## Por hacer
 
@@ -102,7 +123,7 @@ Los detalles están en `local/modelos.md` y `local/tipologia.md`, y las alternat
 - [x] **4. Probar la estabilidad.** Las clases se reestimaron por separado en 2025 y en 2026. Falta repetirlo si se agregan años.
 - [ ] **5. Explicar la pertenencia.** La regresión de tres pasos con variables personales, del hogar y de la comuna está hecha. Después de elegir las clases, estimar los caminos desde sexo, edad, educación y tipo de comuna hacia la situación del hogar y la clase.
 - [ ] **6. Seguir los perfiles en el tiempo.** Ya está su tamaño por trimestre. En los desocupados ningún cambio supera con claridad el margen de error. En la fuerza potencial, el estudio varía entre 16% y 23%. Falta por región, con un mínimo de casos para publicar.
-- [ ] **7. Terminar la tipología comunal.** Hay un boceto con cuatro tipos. Falta decidir si se usan tipos o un índice continuo, porque los datos muestran un gradiente. `local/comunas.html` permite comparar las 28 soluciones.
+- [ ] **7. Revisar el modelo comunal.** La segunda versión está en `local/comunas.html`. Ya está el orden de las variables según su asociación con la desocupación. Falta que se revisen las comunas destacadas, los nombres de los tipos y si conviene sumar otras fuentes.
 - [ ] **8. Informar.** Redactar la minuta y luego preparar un JSON agregado para el sitio. Antes, confirmar los términos de uso de SINIM.
 - [ ] **9. Opcional.** Crear una versión simple desde 2010 para comparar con el período previo a la pandemia, y automatizar la incorporación de trimestres nuevos.
 
