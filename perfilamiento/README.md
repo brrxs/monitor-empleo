@@ -59,6 +59,19 @@ Evalúa 75 variables con el censo 2024, primero por comuna y después por distri
 
 Si se agrega una columna a las tablas comunales y nadie la evalúa ni explica por qué queda fuera, el proceso se detiene.
 
+## Cómo se agrupan los territorios
+
+```
+python perfilamiento/perfiles.py
+```
+
+Forma perfiles de distritos censales y de comunas, y compara 440 alternativas: cuatro conjuntos de variables, componentes principales con tres técnicas de agrupación, y dos técnicas que usan la desocupación. Necesita la base y los resultados de `tipologia.py` e `importancia.py`. Tarda entre tres y cuatro minutos, con 12 procesos en paralelo. Escribe en `perfilamiento/local/`:
+
+- `perfiles.html`: la solución recomendada y todas las demás, que se pueden elegir y comparar. Muestra los lugares, qué distingue a cada perfil, los casos de frontera, qué cambia con un tercer componente o sin resumir las variables, la desocupación de cada perfil por año, el mapa y el detalle de cada comuna.
+- `perfiles.csv`: una fila por distrito, con su perfil y `veces_que_lo_conserva` al repetir el análisis con otras comunas. `situacion` es `nucleo` si lo conserva en 80% o más de las repeticiones y `frontera` si no. En ese caso, `segundo_perfil` y `veces_en_el_segundo` indican con cuál se confunde. `componente_3` es un rasgo aparte, que no forma los perfiles.
+
+Los perfiles describen lugares, no personas, y son cortes de un continuo. Usan una sola medición, el censo 2024. La ENE solo se usa para comprobar si la desocupación de cada perfil se mantiene entre 2021 y 2026.
+
 ## Tablas
 
 | Tabla | Cada fila es | Fuente |

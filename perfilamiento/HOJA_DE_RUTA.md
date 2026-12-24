@@ -24,6 +24,9 @@ El monitor muestra cuánto desempleo hay, pero no quiénes están detrás. Se bu
 | Importancia de las variables | Cada variable se prueba por separado y solo se descuentan siete condiciones de fondo: escolaridad, dos tramos de edad, inmigrantes, pueblos originarios, ruralidad y población | Descontar todo a la vez ocultaba la escolaridad y cambiaba el signo de otras variables, porque los oficios y las ramas se superponen con ella |
 | Vuelta por distrito | El mismo análisis se repite en los distritos censales y entre distritos de una misma comuna | Con 325 comunas quedan variables sin resolver, y comparar dentro de la comuna elimina lo que esta comparte |
 | Lasso | Se usa como prueba de solidez, no para elegir variables | En datos simulados, cerca de dos tercios de las que elegía eran falsas |
+| Perfiles de territorios | Se comparan 440 alternativas en distritos y comunas, con y sin componentes principales y demografía. Se elige con una regla fijada antes: estabilidad de 0,75 o más y perfiles de entre 5% y 40% de los lugares. Entre las que cumplen, la que más explica de la desocupación en otras comunas; si la diferencia es menor que 2 puntos, una que no use la desocupación | Los tipos de comuna se superponen y dicen poco sobre la desocupación. Los cortes de la regla son propios |
+| Distritos de frontera | Los que conservan su perfil en menos de 80% de las repeticiones se informan como «entre» dos perfiles | Resultan de cortar un continuo y ninguna opción probada los elimina. El corte es propio |
+| Tercer componente | No forma los perfiles. Se informa como un rasgo aparte de cada distrito | Usarlo para agrupar aumenta la frontera y no ayuda a explicar la desocupación. Como rasgo aparte agrega algo, aunque solo sin demografía |
 | Características y clases | Primero las clases y sus predictores. Los caminos (origen, situación del hogar, clase) solo si las clases son claras | La mayoría de las personas se observa una vez, de modo que los caminos no serían causales |
 | Herramientas | Python, con StepMix para las clases | Es gratuito, admite respuestas incompletas y evita sumar R al proceso. Coincide con `poLCA` de R en los mismos datos |
 
@@ -40,6 +43,9 @@ El monitor muestra cuánto desempleo hay, pero no quiénes están detrás. Se bu
 - [x] Estimar las clases de los desocupados y describir los perfiles de la fuerza potencial (`modelos.py`).
 - [x] Crear dos páginas, una para comparar los modelos de personas y otra con todos los resultados comunales (`resultados.py`).
 - [x] Evaluar 75 variables comunales y ordenarlas según su asociación con la desocupación (`importancia.py`).
+- [x] Comparar técnicas para agrupar distritos y comunas, y mostrar los resultados en una página aparte (`perfiles.py`).
+- [x] Separar los distritos de núcleo y de frontera, evaluar un tercer componente y comprobar los perfiles con la ENE de 2021 a 2026.
+- [x] Comprobar cuánto dependen los perfiles de distritos de resumir las 34 variables en dos componentes.
 
 La base tiene **206.746 registros de 128.731 personas**: 83.064 registros de desocupados y 123.682 de la fuerza de trabajo potencial. Hay entre 6.818 y 10.133 registros por trimestre.
 
@@ -63,6 +69,15 @@ La base tiene **206.746 registros de 128.731 personas**: 83.064 registros de des
 | Distritos censales | La suma de los distritos es igual al total de cada comuna en todas las cifras |
 | Importancia con desocupación repartida al azar | En 150 repeticiones, ninguna variable resulta consistente |
 | Importancia con efectos simulados | Tres efectos conocidos se reconocen en 98% o más de 150 repeticiones, y un rasgo propio de la comuna se distingue siempre. Los márgenes de 95% contienen el valor real entre 97% y 98% de las veces |
+| Perfiles con grupos simulados | Las cinco técnicas recuperan cuatro grupos conocidos, con un parecido de 0,89 a 0,99 (1 es idéntico) |
+| Perfiles sin grupos simulados | Solo 2 de 40 soluciones aparecen como más separadas que el azar, lo esperable. Algunas llegan a una estabilidad de 0,90, de modo que ser estable no prueba que haya grupos |
+| Perfiles con desocupación repartida al azar | Lo que explican queda entre -2% y 0% |
+| Página de perfiles | Las 440 alternativas se abren sin errores. Los tamaños, las tasas y los márgenes coinciden con `perfiles.csv` |
+| Frontera con grupos simulados | Los casos de frontera quedan a medio camino entre los dos grupos, y con grupos separados no aparece ninguno |
+| Desocupación por perfil y año con datos simulados | Recupera cifras conocidas con un sesgo menor que 0,1 puntos. Los márgenes de 95% las contienen entre 91% y 96% de las veces, y el valor más bajo es el del perfil 5, que predomina en pocas comunas |
+| Desocupados y fuerza de trabajo de la ENE por año | Iguales a la suma de `ene_comunal` |
+| Perfiles tras agregar la frontera y el tercer componente | Las 440 alternativas conservan los mismos grupos y cifras |
+| Perfiles sin resumir las variables | Agrupar con los 34 componentes da los mismos grupos que agrupar con las 34 variables. K-medias necesita más inicios en este caso: con 5, la frontera parece ser de 31%, y con 50 o 100 queda en 22%. Las 440 alternativas y `perfiles.csv` no cambian |
 | Repetición | Con las mismas semillas, los dos informes salen idénticos |
 
 ### Hallazgos que afectan el modelo
@@ -114,6 +129,14 @@ Los detalles están en `local/modelos.md` y `local/personas.html`, y los de comu
 16. **La relación con los inmigrantes casi desaparece dentro de las comunas.** Entre comunas hay un punto menos de desocupación por desviación estándar. Entre distritos de una misma comuna la diferencia es de 0,2 y no se distingue de cero. Es probable que refleje otra característica de las comunas donde viven.
 17. **La agricultura y los técnicos cambian de signo según lo que se descuente.** No conviene informarlos por separado.
 18. **La pobreza no agrega evidencia clara.** Descontadas las condiciones de fondo, su relación con la desocupación cae dentro del margen de error al comparar comunas de una misma región.
+19. **Cinco perfiles de distritos funcionan mejor que los tipos de comuna.** Salen de resumir 34 variables de trabajo y territorio en dos componentes y agrupar con k-medias. Explican 26% de las diferencias de desocupación en comunas que no se usaron, con una estabilidad de 0,90. Por comuna, los seis tipos actuales explican 8% y la mejor alternativa que cumple la regla, 21%.
+20. **Los perfiles van de lo rural a lo urbano de alta escolaridad.** La desocupación es de 9,1% en los agrícolas, 9,5% en los de pueblos y ciudades intermedias, 9,9% en los urbanos de servicios y comercio, 7,6% en los urbanos de técnicos y arriendo y 5,1% en los de profesionales. El tercero reúne a 45% de los desocupados. Los tres primeros casi no se distinguen por su desocupación, sino por sus condiciones. Estas descripciones no son nombres definitivos.
+21. **Siguen siendo cortes de un continuo.** El 11% de los distritos cambia de perfil con facilidad, y un método que solo reconoce concentraciones claras deja sin grupo a 46% o más. Los dos componentes conservan 49% de la variación.
+22. **Sacar la demografía casi no cambia los perfiles.** Con ella, 90% de los distritos queda en el mismo perfil y se explica 24%. El perfil más pequeño tiene 5,05% de los distritos, apenas sobre el mínimo. Si ese corte subiera, la regla elegiría la versión con demografía.
+23. **Los distritos de frontera no se pueden eliminar, pero sí identificar.** Son 11% de los distritos y 13% de la fuerza de trabajo, y casi siempre alternan entre los mismos dos perfiles. Asignar el perfil más repetido no los reduce, y no volver a estimar los componentes los baja solo a 9%. Con cuatro perfiles son 8%, pero se explica 18%. Al dejar solo los núcleos, la desocupación de cada perfil cambia 0,2 puntos o menos.
+24. **Un tercer componente cambia poco los perfiles.** Opone lugares con más minería, operadores de máquinas y administración pública, como Calama y Copiapó, a otros con más servicio doméstico y trabajo independiente, como Lo Barnechea y Vitacura. Al usarlo para agrupar, 92% de los distritos queda en el mismo perfil, la frontera sube a 15% y se explica 24%. Como rasgo aparte, lo que se explica sube de 26% a 28%, pero esa ganancia no aparece si se incluye la demografía. Es menos estable que los dos primeros.
+25. **Los perfiles no juntan años, y la encuesta confirma solo una parte del orden.** Provienen de una medición, el censo 2024. Según la ENE, el perfil 3 supera al 5 todos los años entre 2021 y 2026. En cambio, los agrícolas tienen 9,0% en el censo y entre 5,9% y 8,2% en la encuesta. En 2021, 2022 y 2026, el perfil 4 queda casi igual que el 3. Conviene usarlos para describir condiciones y no como un orden fijo de desocupación.
+26. **Los perfiles dependen poco de resumir las variables, pero sin el resumen son menos estables.** Al agrupar con las 34 variables, 182 de 2.159 distritos (8,4%) cambian de perfil. Cerca de la mitad ya estaba en la frontera, y en el núcleo cambia 4,5%. La desocupación de cada perfil varía 0,2 puntos o menos y se explica 23% en vez de 26%. En cambio, la frontera sube de 11% a 22%. Hay una segunda solución casi igual de buena, que divide a los distritos rurales en dos y une a los de profesionales con parte de los de técnicos y arriendo. En 13 de 50 repeticiones el resultado se parece más a ella. En 11 de las 50 el perfil 5 desaparece, por lo que ninguno de sus distritos lo conserva más de 78% de las veces y todos quedan bajo el corte de 80%. Con o sin resumen, los cinco perfiles recogen 42% a 43% de la variación de las variables, de modo que ninguno describe por completo a un distrito.
 
 ## Por hacer
 
@@ -124,11 +147,13 @@ Los detalles están en `local/modelos.md` y `local/personas.html`, y los de comu
 - [ ] **5. Explicar la pertenencia.** La regresión de tres pasos con variables personales, del hogar y de la comuna está hecha. Después de elegir las clases, estimar los caminos desde sexo, edad, educación y tipo de comuna hacia la situación del hogar y la clase.
 - [ ] **6. Seguir los perfiles en el tiempo.** Ya está su tamaño por trimestre. En los desocupados ningún cambio supera con claridad el margen de error. En la fuerza potencial, el estudio varía entre 16% y 23%. Falta por región, con un mínimo de casos para publicar.
 - [ ] **7. Revisar el modelo comunal.** La segunda versión está en `local/comunas.html`. Ya está el orden de las variables según su asociación con la desocupación. Falta que se revisen las comunas destacadas, los nombres de los tipos y si conviene sumar otras fuentes.
-- [ ] **8. Informar.** Redactar la minuta y luego preparar un JSON agregado para el sitio. Antes, confirmar los términos de uso de SINIM.
-- [ ] **9. Opcional.** Crear una versión simple desde 2010 para comparar con el período previo a la pandemia, y automatizar la incorporación de trimestres nuevos.
+- [ ] **8. Elegir los perfiles de territorios.** La comparación está en `local/perfiles.html`. Los componentes principales con dos dimensiones quedan como base. Falta ponerle nombre a cada perfil y decidir si reemplazan a los tipos de comuna.
+- [ ] **9. Informar.** Redactar la minuta y luego preparar un JSON agregado para el sitio. Antes, confirmar los términos de uso de SINIM.
+- [ ] **10. Opcional.** Crear una versión simple desde 2010 para comparar con el período previo a la pandemia, y automatizar la incorporación de trimestres nuevos.
 
 ## Preguntas abiertas
 
 - ¿Interesa estudiar transiciones entre perfiles y hacia el empleo?
 - ¿Quién leerá la minuta y qué decisión debería apoyar?
+- ¿Interesa saber si los distritos cambiaron de perfil? Habría que sumar el censo 2017 y revisar si sus variables son comparables.
 - ¿Qué perfiles y qué nivel territorial debería mostrar el sitio?

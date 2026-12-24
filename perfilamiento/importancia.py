@@ -91,7 +91,8 @@ def leer(db):
     Z = matriz(dis, SOLO_COMUNA); Z[:, POS['poblacion']] = [grande[c['codigo_comuna']] for c in dis]
     ft = np.array([c['ocupados'] + c['desocupados'] for c in dis], float); p = np.array([c['desocupados'] for c in dis]) / ft
     tasa = sum(c['desocupados'] for c in com) / sum(c['ocupados'] + c['desocupados'] for c in com)
-    return {'puntos': 100 * tasa * (1 - tasa),  # pasa de la escala del modelo a puntos de desocupación en torno a la tasa nacional
+    return {'filas': {'comuna': com, 'distrito': dis},  # valores originales, para perfiles.py
+            'puntos': 100 * tasa * (1 - tasa),  # pasa de la escala del modelo a puntos de desocupación en torno a la tasa nacional
             'comuna': {'X': ((X - media) / de).clip(-4, 4), 'y': y, 'w': w, 'region': region, 'comuna': np.array(codigos), 'tamano': d['poblacion'][ok], 'corte': 5000, 'fuerza': d['ft'][ok]},
             'distrito': {'X': ((Z - media) / de).clip(-6, 6), 'y': np.log(p / (1 - p)), 'w': np.sqrt(ft / ft.mean()).clip(max=3), 'region': np.array([filas[c['codigo_comuna']]['codigo_region'] for c in dis]), 'comuna': np.array([c['codigo_comuna'] for c in dis]), 'tamano': ft, 'corte': 500, 'fuerza': ft}}
 
