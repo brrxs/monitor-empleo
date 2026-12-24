@@ -1,6 +1,6 @@
 # Perfilamiento de personas sin trabajo
 
-Esta carpeta arma la base de datos para un análisis de clases latentes (LCA) de las personas sin trabajo en Chile entre 2021 y 2026. No contiene modelos todavía. Las decisiones, los resultados y los próximos pasos están en [HOJA_DE_RUTA.md](HOJA_DE_RUTA.md).
+Esta carpeta arma la base de datos sobre las personas sin trabajo en Chile entre 2021 y 2026, estima sus perfiles desde 2025 y agrupa las comunas por sus condiciones de vida. Las decisiones, los resultados y los próximos pasos están en [HOJA_DE_RUTA.md](HOJA_DE_RUTA.md).
 
 ## Cómo se usa
 
@@ -9,7 +9,7 @@ pip install openpyxl xlrd
 python perfilamiento/construir.py
 ```
 
-La primera vez baja cerca de 900 MB del INE. Después reutiliza los archivos y tarda menos de un minuto. El resultado es `perfilamiento/local/perfilamiento.sqlite`. La carpeta `local/` contiene datos por persona y no se sube a GitHub.
+La primera vez baja cerca de 1,2 GB del INE y del SII. Después reutiliza los archivos y tarda menos de un minuto. El resultado es `perfilamiento/local/perfilamiento.sqlite`. La carpeta `local/` contiene datos por persona y no se sube a GitHub.
 
 La base anterior solo se reemplaza si pasan todas las verificaciones. Para agregar un trimestre nuevo se cambia `ULTIMO` en `construir.py`, una vez que `datos/empleo.json` ya lo incluya. Si el INE corrige un archivo ya bajado, hay que borrarlo de `local/` para que se descargue de nuevo.
 
@@ -21,6 +21,27 @@ python perfilamiento/inspeccion.py
 
 Escribe `perfilamiento/local/inspeccion.html`, una página que se abre en el navegador y muestra, para cada grupo, los riesgos para el modelo, los datos faltantes, el sesgo que producen, la distribución en el tiempo, las asociaciones entre indicadores y el tamaño de la muestra. Solo contiene cifras agregadas. Hay que volver a generarla cada vez que se rearma la base.
 
+## Cómo se estiman los modelos
+
+```
+pip install stepmix
+python perfilamiento/tipologia.py
+python perfilamiento/modelos.py
+python perfilamiento/resultados.py
+```
+
+Se corren en ese orden, porque cada uno usa lo que deja el anterior. `tipologia.py` y `resultados.py` tardan menos de un minuto y `modelos.py`, unos 11, con 12 procesos en paralelo. Los resultados quedan en `perfilamiento/local/`:
+
+- `tipologia.md` y `tipologia.csv`: tipos de comuna, su empleo y el tipo de cada una.
+- `modelos.md`: clases de los desocupados y perfiles de la fuerza de trabajo potencial, con márgenes de error, pruebas de robustez y características asociadas.
+
+- `personas.html` y `comunas.html`: dos páginas para comparar las soluciones alternativas de cada modelo, con su ajuste, su estabilidad y el contenido de sus grupos. Se abren en el navegador, sin conexión.
+- `modelos.json` y `tipologia.json`: los datos de esas páginas, solo con cifras agregadas.
+
+`resultados.py` no estima nada, así que basta con volver a correrlo si solo cambia la presentación. La primera vez baja cerca de 10 MB con los límites comunales de [chilemapas](https://github.com/pachadotdev/chilemapas) (licencia Apache 2.0). Son referenciales, sin validez legal.
+
+Las semillas son fijas, por lo que los resultados se repiten.
+
 ## Tablas
 
 | Tabla | Cada fila es | Fuente |
@@ -30,6 +51,9 @@ Escribe `perfilamiento/local/inspeccion.html`, una página que se abre en el nav
 | `ingresos_regional` | región, sexo y año | `datos/empleo.json` |
 | `seguro_cesantia` | un mes, total país | `datos/empleo.json` |
 | `comunas` | una comuna (346) | [chile-hub](https://github.com/cortega26/chile-hub), versión fija |
+| `ene_comunal` | una comuna en un trimestre, con todas las personas de 15 años o más | Microdatos ENE, INE |
+| `censo_comunal` | una comuna (346), con empleo, ocupación y rama de sus residentes | Censo 2024, INE |
+| `sii_comunal` | una comuna y un rubro en 2025, con empresas, asalariados y renta | Estadísticas de empresas, SII |
 | `variables` | una variable, con su rol, origen y códigos | `construir.py` |
 | `fuentes` | un archivo, con su dirección, fecha y huella SHA-256 | `construir.py` |
 
@@ -73,5 +97,8 @@ Los cortes de `tiempo_sin_trabajo` son propios, no del INE. `meses_min` y `meses
 - **El problema vuelve en 2026.** Quienes salieron en 2023 y siguen sin trabajo pueden llevar de 12 a 35 meses o 36 y más, y sin el mes no se puede saber. Son entre 3% y 4% de cada grupo en `2026-04` y `2026-07`.
 - **Personas repetidas.** La ENE vuelve a entrevistar los mismos hogares. Los errores estándar deben considerarlo.
 - **Estimaciones por comuna.** La mediana es de 15 casos por comuna y trimestre, por lo que no se deben publicar perfiles comunales.
+- **Empleo comunal según la ENE.** `ene_comunal` sirve para sumar comunas de un mismo tipo, no para publicar la tasa de una comuna. Catorce comunas no tienen entrevistas desde 2025.
+- **Ubicación en el SII.** Cuenta a los trabajadores en el domicilio o casa matriz de la empresa. Las comunas con muchas casas matrices quedan infladas.
+- **Celdas ocultas en el censo.** El INE oculta algunas cifras pequeñas por manzana. No se suman, y `celdas_ocultas` indica cuántas son en cada comuna.
 - **Datos comunales de un solo año.** Sirven para comparar lugares, no para explicar cambios en el tiempo.
 - **Términos de uso.** chile-hub marca los datos municipales (SINIM) como "términos en revisión". Conviene confirmarlos antes de publicar resultados que los usen.

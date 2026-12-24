@@ -1,7 +1,7 @@
 # Perfilamiento: arma perfilamiento/local/perfilamiento.sqlite con los microdatos de la ENE (INE),
 # las series del monitor (datos/empleo.json) y el perfil comunal de chile-hub.
 # Solo reemplaza la base anterior si pasan todas las verificaciones.
-import csv, datetime as dt, hashlib, json, math, os, sqlite3, sys
+import csv, datetime as dt, hashlib, io, json, math, os, re, sqlite3, sys, unicodedata, zipfile
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 
@@ -14,6 +14,18 @@ BD = os.path.join(LOCAL, 'perfilamiento.sqlite')
 INE = 'https://www.ine.gob.cl/docs/default-source/ocupacion-y-desocupacion/bbdd/{}/csv/{}'
 HUB = 'https://raw.githubusercontent.com/cortega26/chile-hub/96e3cacf939a46d1574a1bc01f63495a978d6822/data/normalized/perfil_territorial_comunal.json'
 HUB_ARCHIVO = 'perfil_territorial_comunal.json'
+CENSO = 'https://storage.googleapis.com/bktdescargascenso2024/Datos_agregados/Base_manzana_entidad_CPV24.zip'
+CENSO_ARCHIVO = 'Base_manzana_entidad_CPV24.zip'
+SII = 'https://www.sii.cl/sobre_el_sii/empresas/EMPRESAS.zip'
+SII_ARCHIVO = 'sii_empresas.zip'
+# Columna nueva -> variable del censo. Cuentan a las personas donde viven
+CENSO_VARS = {'poblacion': 'n_per', 'ocupados': 'n_ocupado', 'desocupados': 'n_desocupado', 'fuera_fuerza': 'n_fuera_fuerza_trabajo',
+              'independientes': 'n_cise_rec_independientes', 'dependientes': 'n_cise_rec_dependientes', 'no_remunerados': 'n_cise_rec_trabajador_no_remunerado',
+              **{f'ciuo_{k}': f'n_ciuo_{k}' for k in range(10)}, **{f'rama_{k.lower()}': f'n_caenes_{k}' for k in 'ABCDEFGHIJKLMNOPQRSTU'}}
+SII_VARS = {'empresas': 'Número de empresas', 'trabajadores': 'Número de trabajadores dependientes informados',
+            'trabajadores_por_meses': 'Trabajadores ponderados por meses trabajados', 'renta_neta_uf': 'Renta neta informada en UF'}
+# El SII identifica las comunas solo por nombre, y estos difieren de los de la tabla comunas
+SII_NOMBRES = {'lacalera': 'calera', 'coihaique': 'coyhaique', 'aisen': 'aysen', 'titil': 'tiltil', 'trehuaco': 'treguaco'}
 # El INE nombra cada trimestre por su mes central; empleo.json, por el primero. Aquí se usa el primero.
 MESES = {'02-efm': '01', '05-amj': '04', '08-jas': '07', '11-ond': '10'}
 ULTIMO = '2026-07'
@@ -94,17 +106,23 @@ def sumar(tot, x, w):
         for s in (SEXO[x['sexo']], 'AS'):
             for a in (x['region'].zfill(2), '_T'): tot[k, a, s] += w
 
+def sumar_comuna(com, x, w, edad):
+    if edad < 15: return
+    c = com[x['r_p_c'].zfill(5)]
+    for k, si in (('edad_trabajar', True), ('ocupados', x['activ'] == '1'), ('desocupados', x['cae_especifico'] in ('8', '9')), ('potencial', x['ftp'] == '1')):
+        c['n_' + k] += int(si); c[k] += w if si else 0.0
+
 def leer(args):
-    # Un trimestre: devuelve la población objetivo recodificada y los totales ponderados para contrastar con el INE
+    # Un trimestre: devuelve la población objetivo recodificada, los totales ponderados para contrastar con el INE y los totales por comuna
     trim, archivo = args
-    objetivo, tot, hog = [], defaultdict(float), defaultdict(Counter)
+    objetivo, tot, hog, com = [], defaultdict(float), defaultdict(Counter), defaultdict(Counter)
     with open(os.path.join(LOCAL, archivo), encoding='latin-1', newline='') as f:
         r = csv.DictReader(f, delimiter=';')
         r.fieldnames = [c.lower().strip('ï»¿"') for c in r.fieldnames]
         for x in r:
             w, h, edad = numero(x['fact_cal']), hog[x['id_identificacion'], x['hogar']], int(x['edad'])
             h.update(personas=1, menores_6=int(edad < 6), menores_15=int(edad < 15), ocupados=int(x['activ'] == '1'))
-            sumar(tot, x, w)
+            sumar(tot, x, w); sumar_comuna(com, x, w, edad)
             if x['cae_especifico'] in ('8', '9') or x['ftp'] == '1': objetivo.append((x, w, edad))
     filas = []
     for x, w, edad in objetivo:
@@ -119,7 +137,7 @@ def leer(args):
             'hogar_personas': h['personas'], 'hogar_menores_6': h['menores_6'], 'hogar_menores_15': h['menores_15'], 'hogar_ocupados': h['ocupados'],
             **{k: recod(m, x[v], v) for k, (v, m) in SIMPLES.items()},
             **{'ine_' + v: x[v] or None for v in ORIGINALES}})
-    return trim, filas, dict(tot)
+    return trim, filas, dict(tot), [{'trimestre': trim, 'codigo_comuna': c, **v} for c, v in com.items()]
 
 def bajar(archivo, url):
     ruta = os.path.join(LOCAL, archivo)
@@ -141,6 +159,31 @@ def comunas():
         'personas_por_hogar_2024': c['promedio_personas_por_hogar'], 'asistencia_escolar_2024': c['asistencia_promedio'], 'retiro_escolar_2024': c['tasa_retiro'],
         'prop_ingresos_propios_2024': div(c['ingresos_propios_permanentes'], c['ingresos_totales']),
     } for c in d]
+
+def censo():
+    # Suma manzanas y entidades por comuna. INE oculta con '*' algunas celdas pequeñas: no se suman y se cuentan aparte
+    com = defaultdict(lambda: dict.fromkeys((*CENSO_VARS, 'celdas_ocultas'), 0))
+    with zipfile.ZipFile(os.path.join(LOCAL, CENSO_ARCHIVO)) as z, z.open(CENSO_ARCHIVO.replace('.zip', '.csv')) as f:
+        for x in csv.DictReader(io.TextIOWrapper(f, encoding='utf-8-sig'), delimiter=';'):
+            c = com[x['CUT'].zfill(5)]
+            for k, v in CENSO_VARS.items():
+                if x[v] == '*': c['celdas_ocultas'] += 1
+                else: c[k] += int(x[v] or 0)
+    return [{'codigo_comuna': c, **v} for c, v in com.items()]
+
+def nombre(s): return re.sub('[^a-z]', '', unicodedata.normalize('NFD', s.lower()))
+
+def sii(comunas):
+    # Último año por comuna y rubro. Un nombre de comuna desconocido detiene el proceso
+    codigo, filas = {nombre(c['nombre_comuna']): c['codigo_comuna'] for c in comunas}, defaultdict(list)
+    with zipfile.ZipFile(os.path.join(LOCAL, SII_ARCHIVO)) as z, z.open('PUB_COMURUBR.txt') as f:
+        for x in csv.DictReader(io.TextIOWrapper(f, encoding='utf-8-sig'), delimiter='\t'):
+            n = nombre(x['Comuna del domicilio o casa matriz'])
+            if n == 'sininformacion': continue
+            r = x['Rubro económico']
+            filas[int(x['Año Comercial'])].append({'codigo_comuna': codigo[SII_NOMBRES.get(n, n)], 'rubro': r[0] if r[1:4] == ' - ' else 'sin_informacion', 'anio': int(x['Año Comercial']),
+                                                   **{k: None if x[v] in ('', '*') else numero(x[v]) for k, v in SII_VARS.items()}})
+    return filas[max(filas)]
 
 def series():
     with open(EMPLEO, encoding='utf-8') as f: d = json.load(f)
@@ -177,6 +220,10 @@ def diccionario():
         ('prop_ingresos_propios_2024', 'control comunal y tipología', 'Ingresos propios permanentes / ingresos totales; SINIM, términos de uso en revisión'),
         ('prop_15_29_2024, prop_65_mas_2024, personas_por_hogar_2024', 'tipología comunal', 'Censo 2024'),
         ('asistencia_escolar_2024, retiro_escolar_2024', 'tipología comunal', 'Porcentaje; Mineduc'))]
+    v += [('ene_comunal', 'edad_trabajar, ocupados, desocupados, potencial', 'descripción de la tipología', 'edad, activ, cae_especifico, ftp', '', 'Con pesos; n_* son casos sin ponderar. La ENE no representa a cada comuna: usar solo sumas por tipo'),
+          *(('censo_comunal', k, 'descripción de la tipología', o, '', 'Censo 2024, según la comuna de residencia') for k, o in CENSO_VARS.items()),
+          ('censo_comunal', 'celdas_ocultas', 'control de calidad', '', '', 'Celdas que el INE oculta por manzana, sin sumar'),
+          *(('sii_comunal', k, 'descripción de la tipología', o, '', 'SII, según el domicilio o casa matriz de la empresa. Vacío si el SII no informa el dato') for k, o in SII_VARS.items())]
     return [dict(zip(('tabla', 'variable', 'rol', 'origen', 'codigos', 'nota'), x)) for x in v]
 
 def tabla(db, nombre, filas, clave):
@@ -199,6 +246,9 @@ def verificar(db, totales):
         ('trimestres', uno('SELECT COUNT(DISTINCT trimestre) FROM personas'), len(TRIMESTRES)),
         ('cifras comparadas', comparados, len(TRIMESTRES) * 2 * 17 * 3),
         ('comunas', uno('SELECT COUNT(*) FROM comunas'), 346),
+        ('comunas del censo con otra población', uno('SELECT COUNT(*) FROM comunas LEFT JOIN censo_comunal USING (codigo_comuna) WHERE poblacion IS NOT poblacion_2024'), 0),
+        ('comunas sin datos del SII', uno('SELECT COUNT(*) FROM comunas WHERE codigo_comuna NOT IN (SELECT codigo_comuna FROM sii_comunal)'), 0),
+        ('trimestres con totales comunales distintos de los del INE', uno("SELECT COUNT(*) FROM (SELECT trimestre, SUM(ocupados) o, SUM(desocupados) d FROM ene_comunal GROUP BY 1) e JOIN ene_regional r USING (trimestre) WHERE region = '_T' AND sexo = 'AS' AND (ABS(o - r.ocupados) > 2 OR ABS(d - r.desocupados) > 2)"), 0),
         ('personas sin comuna', uno('SELECT COUNT(*) FROM personas LEFT JOIN comunas USING (codigo_comuna) WHERE nombre_comuna IS NULL'), 0),
         ('pesos no positivos', uno('SELECT COUNT(*) FROM personas WHERE NOT fact_cal > 0'), 0),
         ('filas perdidas en la vista', uno('SELECT (SELECT COUNT(*) FROM personas) - (SELECT COUNT(*) FROM analisis)'), 0),
@@ -227,24 +277,27 @@ def resumen(db):
 
 def main():
     os.makedirs(LOCAL, exist_ok=True)
-    fuentes = [(a, INE.format(t[:4], a)) for t, a in TRIMESTRES.items()] + [(HUB_ARCHIVO, HUB)]
+    fuentes = [(a, INE.format(t[:4], a)) for t, a in TRIMESTRES.items()] + [(HUB_ARCHIVO, HUB), (CENSO_ARCHIVO, CENSO), (SII_ARCHIVO, SII)]
     with ThreadPoolExecutor(4) as p: bajados = list(p.map(lambda x: bajar(*x), fuentes))
     with ProcessPoolExecutor(4) as p: leidos = list(p.map(leer, TRIMESTRES.items()))
-    reg, ing, seg = series()
+    reg, ing, seg = series(); com = comunas()
     if os.path.exists(BD + '.tmp'): os.remove(BD + '.tmp')
     db = sqlite3.connect(BD + '.tmp')
-    tabla(db, 'personas', [f for _, fs, _ in leidos for f in fs], 'trimestre, id_persona')
+    tabla(db, 'personas', [f for _, fs, _, _ in leidos for f in fs], 'trimestre, id_persona')
     tabla(db, 'ene_regional', reg, 'region, sexo, trimestre')
     tabla(db, 'ingresos_regional', ing, 'region, sexo, anio')
     tabla(db, 'seguro_cesantia', seg, 'mes')
-    tabla(db, 'comunas', comunas(), 'codigo_comuna')
+    tabla(db, 'comunas', com, 'codigo_comuna')
+    tabla(db, 'ene_comunal', [f for *_, cs in leidos for f in cs], 'trimestre, codigo_comuna')
+    tabla(db, 'censo_comunal', censo(), 'codigo_comuna')
+    tabla(db, 'sii_comunal', sii(com), 'codigo_comuna, rubro')
     tabla(db, 'variables', diccionario(), 'tabla, variable')
     tabla(db, 'fuentes', [dict(zip(('archivo', 'url', 'descargado', 'sha256'), b)) for b in bajados], 'archivo')
     db.execute('CREATE VIEW analisis AS SELECT * FROM personas JOIN comunas USING (codigo_comuna)')
     db.commit()
-    fallas = verificar(db, {t: tot for t, _, tot in leidos})
+    fallas = verificar(db, {t: tot for t, _, tot, _ in leidos})
     if not fallas: resumen(db)
-    filas = {t: db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ('personas', 'ene_regional', 'ingresos_regional', 'seguro_cesantia', 'comunas', 'variables', 'fuentes')}
+    filas = {t: db.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in ('personas', 'ene_regional', 'ingresos_regional', 'seguro_cesantia', 'comunas', 'ene_comunal', 'censo_comunal', 'sii_comunal', 'variables', 'fuentes')}
     db.close()
     if fallas: sys.exit(f'{len(fallas)} verificaciones fallidas; se mantiene la base anterior:\n' + '\n'.join(fallas[:20]))
     os.replace(BD + '.tmp', BD)
